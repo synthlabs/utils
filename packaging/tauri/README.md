@@ -11,8 +11,8 @@ TAURI_PACKAGING_PASSTHROUGH_VARS := ENABLE_INTERNAL APP_LOG
 include utils/packaging/tauri/tauri.mk
 ```
 
-The include defines `build`, `build-internal`, `install`, and `install-internal`. An existing local
-package can be installed with `TAURI_PACKAGING_INSTALL_ARTIFACT=/path/to/package`.
+The include defines `build`, `build-internal`, `install`, `install-internal`, and `release-macos`.
+An existing local package can be installed with `TAURI_PACKAGING_INSTALL_ARTIFACT=/path/to/package`.
 
 Consumers may also set `TAURI_PACKAGING_TOKE`, `TAURI_PACKAGING_PNPM`,
 `TAURI_PACKAGING_POWERSHELL`, `TAURI_PACKAGING_MAKE_COMMAND`, and
@@ -48,3 +48,22 @@ Run `bash utils/packaging/tauri/aur/container-ssh.test.sh` from a consuming chec
 and existing container accounts against a local SSH server. The fixtures verify trusted access,
 reject a different host key, and leave the empty remote unchanged. Docker is required;
 `CONTAINER_RUNTIME` can select another compatible container command.
+
+## macOS Developer ID signing, notarization, and stapling
+
+`macos/` provides reusable scripts for signing, notarizing, stapling, and verifying both `.app`
+bundles and `.dmg` disk images locally and in GitHub Actions:
+
+- `macos/release-local.sh` (invoked by `make release-macos`): builds the host-architecture signed
+  `.app` (or universal with `TAURI_MACOS_UNIVERSAL=1` / `--universal`), notarizes and staples the
+  `.app` using `APPLE_NOTARY_PROFILE` (`xcrun notarytool store-credentials`), packages the stapled
+  `.app` into a UDZO `.dmg`, signs with `--timestamp`, notarizes and staples the `.dmg`, and runs
+  `macos/verify.sh`.
+- `macos/setup-keychain.sh` and `macos/cleanup-keychain.sh`: create and tear down a temporary CI
+  keychain from `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, and
+  `APPLE_SIGNING_IDENTITY`.
+- `macos/tauri-build.sh`: `tauriScript` wrapper for `tauri-apps/tauri-action@v1` that forwards to
+  `pnpm tauri`, then (when `TAURI_MACOS_NOTARIZE_DMG=1`) signs with `--timestamp`, notarizes,
+  staples, and verifies the `.dmg` and `.app` before release upload.
+- `macos/notarize.sh` and `macos/verify.sh`: standalone notarization/stapling (with automatic
+  `notarytool log` retrieval on failure) and strict `codesign`/`stapler`/`spctl` validation.
