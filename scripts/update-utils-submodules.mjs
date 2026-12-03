@@ -2,6 +2,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 export const SOURCE_REPOSITORY = 'synthlabs/utils';
@@ -9,6 +10,10 @@ export const SUBMODULE_URL = 'https://github.com/synthlabs/utils.git';
 const REGISTRY_URL = new URL('../.github/utils-consumers.json', import.meta.url);
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const MAX_ATTEMPTS = 3;
+const CI_TIMEOUT_MS = 30 * 60_000;
+const CI_POLL_INTERVAL_MS = 20_000;
+
+const monotonicNow = () => performance.now();
 
 export class GitHubApiError extends Error {
   constructor(message, status) {
@@ -19,7 +24,7 @@ export class GitHubApiError extends Error {
 }
 
 export function createGhApi({ env = process.env, execute = spawnSync } = {}) {
-  return (method, path, body) => {
+  return (method, path, body, { timeout = 60_000 } = {}) => {
     const args = [
       'api', '--hostname', 'github.com', '--method', method, path,
       '--header', 'Accept: application/vnd.github+json',
@@ -34,7 +39,7 @@ export function createGhApi({ env = process.env, execute = spawnSync } = {}) {
       input: body === undefined ? undefined : JSON.stringify(body),
       env: { ...env, ...(token ? { GH_TOKEN: token } : {}) },
       maxBuffer: 8 * 1024 * 1024,
-      timeout: 60_000,
+      timeout: Math.min(timeout, 60_000),
     });
     if (result.error) throw new GitHubApiError(result.error.message);
     if (result.status !== 0) {
@@ -51,17 +56,29 @@ export function validateRegistry(repositories) {
   if (!Array.isArray(repositories) || repositories.length === 0) {
     throw new Error('The consumer registry must be a nonempty array');
   }
-  for (const repository of repositories) {
+  const consumers = repositories.map(entry => {
+    const { repository, ci } = typeof entry === 'string' ? { repository: entry } : (entry ?? {});
     if (typeof repository !== 'string' || !/^synthlabs\/[a-zA-Z0-9_.-]+$/.test(repository) || repository === SOURCE_REPOSITORY) {
       throw new Error(`Invalid consumer repository: ${repository}`);
     }
+    if (typeof entry === 'string') return { repository };
+    if (typeof ci?.workflow !== 'string' || !/^[a-zA-Z0-9_.-]+\.ya?ml$/.test(ci.workflow) ||
+        !Array.isArray(ci.jobs) || ci.jobs.length === 0 || ci.jobs.some(job => typeof job !== 'string' || !job.trim()) ||
+        new Set(ci.jobs).size !== ci.jobs.length) {
+      throw new Error(`Invalid downstream CI configuration for ${repository}`);
+    }
+    return { repository, ci };
+  });
+  if (new Set(consumers.map(({ repository }) => repository)).size !== consumers.length) {
+    throw new Error('Duplicate consumer repositories');
   }
-  if (new Set(repositories).size !== repositories.length) throw new Error('Duplicate consumer repositories');
-  return repositories;
+  return consumers;
 }
 
 export function readRegistry() {
-  return validateRegistry(JSON.parse(readFileSync(REGISTRY_URL, 'utf8')));
+  const repositories = JSON.parse(readFileSync(REGISTRY_URL, 'utf8'));
+  validateRegistry(repositories);
+  return repositories;
 }
 
 export function validateSubmoduleConfig(content) {
@@ -123,7 +140,19 @@ function shouldRetry(error) {
   );
 }
 
-export function updateConsumer(api, { repository, targetSha, dryRun, identity }) {
+function updateMessage(targetSha) {
+  return `chore(deps): update utils to ${targetSha.slice(0, 7)}\n\nSource: https://github.com/${SOURCE_REPOSITORY}/commit/${targetSha}`;
+}
+
+function findPreviousUpdate(api, { repository, mainSha, targetSha, identity }) {
+  const commits = api('GET', `repos/${repository}/commits?sha=${mainSha}&path=utils&per_page=1`);
+  if (!Array.isArray(commits)) throw new Error('Cannot read utils gitlink history');
+  const [commit] = commits;
+  if (commit?.author?.login !== identity.name || commit.commit?.message !== updateMessage(targetSha)) return undefined;
+  return requireSha(commit.sha, 'previous update');
+}
+
+export function updateConsumer(api, { repository, targetSha, dryRun, identity, ci }) {
   let oldSha;
   let error;
   let pendingCommit;
@@ -138,7 +167,8 @@ export function updateConsumer(api, { repository, targetSha, dryRun, identity })
         if (pendingCommit?.commitSha === mainSha) {
           return { ...result, oldSha: pendingCommit.oldSha, status: 'updated', commitSha: mainSha };
         }
-        return { ...result, status: 'unchanged' };
+        const commitSha = ci && !dryRun ? findPreviousUpdate(api, { repository, mainSha, targetSha, identity }) : undefined;
+        return commitSha ? { ...result, status: 'unchanged', commitSha } : { ...result, status: 'unchanged' };
       }
       const comparison = api('GET', `repos/${SOURCE_REPOSITORY}/compare/${oldSha}...${targetSha}`);
       if (comparison.status === 'behind') {
@@ -157,7 +187,7 @@ export function updateConsumer(api, { repository, targetSha, dryRun, identity })
         tree: [{ path: 'utils', mode: '160000', type: 'commit', sha: targetSha }],
       });
       const commit = api('POST', `repos/${repository}/git/commits`, {
-        message: `chore(deps): update utils to ${targetSha.slice(0, 7)}\n\nSource: https://github.com/${SOURCE_REPOSITORY}/commit/${targetSha}`,
+        message: updateMessage(targetSha),
         tree: requireSha(tree.sha, 'new tree'),
         parents: [mainSha],
         author: identity,
@@ -184,14 +214,123 @@ export function updateConsumer(api, { repository, targetSha, dryRun, identity })
   return { repository, oldSha, newSha: targetSha, status: 'failed', error: error.message };
 }
 
-export function propagate(api, { repositories, targetSha, dryRun = true, identity }) {
-  validateRegistry(repositories);
+export function propagate(api, { repositories, targetSha, dryRun = true, identity, now = monotonicNow }) {
+  const consumers = validateRegistry(repositories);
   const resolvedSha = resolveTarget(api, targetSha);
   if (!dryRun && (!identity?.name || !identity?.email)) throw new Error('Writing updates requires an App bot identity');
-  const results = repositories.map(repository => updateConsumer(api, {
-    repository, targetSha: resolvedSha, dryRun, identity,
-  }));
+  const results = consumers.map(({ repository, ci }) => {
+    const result = updateConsumer(api, { repository, targetSha: resolvedSha, dryRun, identity, ci });
+    if (ci && result.status !== 'failed') {
+      if (dryRun) result.ci = { ...ci, status: 'probe' };
+      else if (result.commitSha) result.ci = { ...ci, status: 'pending', deadline: now() + CI_TIMEOUT_MS };
+    }
+    return result;
+  });
   return { targetSha: resolvedSha, dryRun, results };
+}
+
+function findWorkflowRun(read, { repository, ci }, commitSha) {
+  const query = new URLSearchParams({ branch: 'main', event: 'push', per_page: '1' });
+  if (commitSha) query.set('head_sha', commitSha);
+  const { workflow_runs: runs } = read(`repos/${repository}/actions/workflows/${ci.workflow}/runs?${query}`);
+  if (!Array.isArray(runs)) throw new Error('Cannot read downstream workflow runs');
+  return runs.find(run => run.head_branch === 'main' && run.event === 'push' &&
+    (!commitSha || run.head_sha === commitSha));
+}
+
+function readWorkflowJobs(read, repository, runId, { probe = false } = {}) {
+  if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error('Invalid downstream workflow run ID');
+  const jobs = [];
+  const pageSize = probe ? 1 : 100;
+  for (let page = 1; ; page++) {
+    const response = read(`repos/${repository}/actions/runs/${runId}/jobs?filter=all&per_page=${pageSize}&page=${page}`);
+    if (!Array.isArray(response.jobs)) throw new Error('Cannot read downstream workflow jobs');
+    jobs.push(...response.jobs);
+    if (probe || response.jobs.length < pageSize || jobs.length >= response.total_count) return jobs;
+  }
+}
+
+function pollConsumerCi(read, result) {
+  const { repository, commitSha, ci } = result;
+  const run = findWorkflowRun(read, result, commitSha);
+  if (!run) {
+    ci.detail = 'Waiting for the main push workflow to appear';
+    return;
+  }
+  ci.runId = run.id;
+  const jobs = readWorkflowJobs(read, repository, run.id);
+  if (jobs.some(job => job.run_attempt > run.run_attempt)) {
+    ci.detail = 'Waiting for GitHub to report the latest run attempt';
+    return;
+  }
+
+  const latest = new Map();
+  for (const job of jobs) {
+    if (!ci.jobs.includes(job.name)) continue;
+    const previous = latest.get(job.name);
+    if (!previous || job.run_attempt > previous.run_attempt ||
+        (job.run_attempt === previous.run_attempt && job.id > previous.id)) latest.set(job.name, job);
+  }
+  const unfinished = ci.jobs.filter(name => {
+    const job = latest.get(name);
+    return job?.status !== 'completed' || job.conclusion !== 'success';
+  });
+  if (!unfinished.length) {
+    ci.status = 'passed';
+    ci.detail = undefined;
+    return;
+  }
+  ci.detail = unfinished.map(name => {
+    const job = latest.get(name);
+    return `${name} (${job?.conclusion || job?.status || 'missing'})`;
+  }).join(', ');
+  if (run.status === 'completed' || unfinished.some(name => {
+    const job = latest.get(name);
+    return job?.status === 'completed' && job.run_attempt === run.run_attempt;
+  })) ci.status = 'failed';
+}
+
+export async function checkConsumerCi(api, { results }, { now = monotonicNow, sleep = delay } = {}) {
+  for (const result of results.filter(({ ci }) => ci?.status === 'probe')) {
+    const { repository, ci } = result;
+    const read = path => api('GET', path);
+    try {
+      const run = findWorkflowRun(read, result);
+      if (!run) throw new Error('No main push workflow run is available to verify CI access');
+      ci.runId = run.id;
+      readWorkflowJobs(read, repository, run.id, { probe: true });
+      ci.status = 'access verified';
+    } catch (error) {
+      ci.status = 'failed';
+      ci.detail = error.message;
+    }
+  }
+
+  let pending = results.filter(({ ci }) => ci?.status === 'pending');
+  while (pending.length) {
+    for (const result of pending) {
+      const { ci } = result;
+      const read = path => {
+        const timeout = Math.ceil(ci.deadline - now());
+        if (timeout <= 0) throw new GitHubApiError('CI deadline reached');
+        return api('GET', path, undefined, { timeout });
+      };
+      try {
+        if (now() < ci.deadline) pollConsumerCi(read, result);
+      } catch (error) {
+        ci.detail = error.message;
+        const transient = error instanceof GitHubApiError &&
+          (error.status === undefined || error.status === 429 || error.status >= 500);
+        if (!transient) ci.status = 'failed';
+      }
+      if (now() >= ci.deadline) ci.status = 'timed out';
+    }
+    pending = pending.filter(({ ci }) => ci.status === 'pending');
+    if (pending.length) {
+      const remaining = Math.min(...pending.map(({ ci }) => ci.deadline - now()));
+      await sleep(Math.max(0, Math.min(CI_POLL_INTERVAL_MS, remaining)));
+    }
+  }
 }
 
 function markdownCell(value) {
@@ -210,6 +349,18 @@ export function formatSummary({ targetSha, dryRun, results }) {
       ? `[${result.commitSha.slice(0, 7)}](https://github.com/${result.repository}/commit/${result.commitSha})`
       : markdownCell(result.error);
     lines.push(`| ${result.repository} | ${result.oldSha?.slice(0, 7) || '—'} | ${result.status === 'failed' ? '—' : result.newSha.slice(0, 7)} | ${result.status} | ${detail} |`);
+  }
+  const checked = results.filter(({ ci }) => ci);
+  if (checked.length) {
+    lines.push('', '### Downstream CI', '', '| Repository | Status | Workflow or run | Details |',
+      '| --- | --- | --- | --- |');
+    for (const { repository, ci } of checked) {
+      const actionsUrl = `https://github.com/${repository}/actions`;
+      const link = Number.isSafeInteger(ci.runId) && ci.runId > 0
+        ? `[Run ${ci.runId}](${actionsUrl}/runs/${ci.runId})`
+        : `[${ci.workflow}](${actionsUrl}/workflows/${ci.workflow})`;
+      lines.push(`| ${repository} | ${ci.status} | ${link} | ${markdownCell(ci.detail)} |`);
+    }
   }
   return `${lines.join('\n')}\n`;
 }
@@ -235,11 +386,11 @@ export function parseArguments(args) {
   return options;
 }
 
-function main() {
+async function main() {
   const options = parseArguments(process.argv.slice(2));
   const repositories = readRegistry();
   if (options.listRepositories) {
-    console.log(repositories.map(repository => repository.split('/')[1]).join(','));
+    console.log(validateRegistry(repositories).map(({ repository }) => repository.split('/')[1]).join(','));
     return;
   }
   const api = createGhApi();
@@ -254,15 +405,23 @@ function main() {
     identity = { name: `${slug}[bot]`, email: `${bot.id}+${slug}[bot]@users.noreply.github.com` };
   }
   const summary = propagate(api, { ...options, repositories, identity });
+  for (const { repository, commitSha, ci } of summary.results) {
+    if (ci?.status === 'pending') {
+      console.log(`Waiting for ${ci.workflow} validation on https://github.com/${repository}/commit/${commitSha}`);
+    }
+  }
+  await checkConsumerCi(api, summary);
   const markdown = formatSummary(summary);
   console.log(markdown);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown);
-  if (summary.results.some(result => result.status === 'failed')) process.exitCode = 1;
+  if (summary.results.some(({ status, ci }) => status === 'failed' || ci?.status === 'failed' || ci?.status === 'timed out')) {
+    process.exitCode = 1;
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { main(); } catch (error) {
+  main().catch(error => {
     console.error(`Utils propagation failed: ${error.message}`);
     process.exitCode = 1;
-  }
+  });
 }
