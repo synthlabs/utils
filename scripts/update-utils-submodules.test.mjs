@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+	checkConsumerCi,
 	createGhApi,
 	formatSummary,
 	GitHubApiError,
@@ -29,6 +30,50 @@ const IDENTITY = {
 	email: '123+utils-updater[bot]@users.noreply.github.com'
 };
 const CONFIG = `[submodule "utils"]\n\tpath = utils\n\turl = ${SUBMODULE_URL}\n\tbranch = main\n`;
+const PEPO = 'synthlabs/pepo';
+const CI = {
+	workflow: 'publish-release.yml',
+	jobs: ['validation / verify (ubuntu-24.04)', 'validation / verify-ssh']
+};
+const CI_REPOSITORIES = [{ repository: PEPO, ci: CI }];
+
+function workflowRun(headSha, overrides = {}) {
+	return {
+		id: 17,
+		head_branch: 'main',
+		event: 'push',
+		head_sha: headSha,
+		status: 'in_progress',
+		run_attempt: 1,
+		...overrides
+	};
+}
+
+function successfulJobs(attempt = 1) {
+	return CI.jobs.map((name, id) => ({
+		name,
+		id,
+		run_attempt: attempt,
+		status: 'completed',
+		conclusion: 'success'
+	}));
+}
+
+function runWithCi(fake, { repositories = CI_REPOSITORIES, ...options } = {}) {
+	let time = 0;
+	const intervals = [];
+	const now = () => time;
+	const summary = run(fake, { repositories, now, ...options });
+	const check = (api) =>
+		checkConsumerCi(api, summary, {
+			now,
+			sleep: async (ms) => {
+				intervals.push(ms);
+				time += ms;
+			}
+		});
+	return { summary, intervals, check };
+}
 
 function fakeGitHub({
 	repositories = ['synthlabs/pepo'],
@@ -375,7 +420,7 @@ test('requested snapshots must belong to utils/main, including snapshots superse
 });
 
 test('propagation stays pinned to the verified snapshot when utils/main advances', () => {
-	const repositories = readRegistry();
+	const repositories = validateRegistry(readRegistry()).map(({ repository }) => repository);
 	const fake = fakeGitHub({ repositories, sourceHead: NEWER });
 	const summary = run(fake, { targetSha: TARGET });
 	assert.equal(summary.targetSha, TARGET);
@@ -388,7 +433,7 @@ test('propagation stays pinned to the verified snapshot when utils/main advances
 });
 
 test('stale invocations resolve the current main tip and can converge all registered consumers', () => {
-	const repositories = readRegistry();
+	const repositories = validateRegistry(readRegistry()).map(({ repository }) => repository);
 	const fake = fakeGitHub({ repositories, sourceHead: NEWER });
 	const summary = run(fake);
 	assert.equal(summary.targetSha, NEWER);
@@ -399,15 +444,21 @@ test('stale invocations resolve the current main tip and can converge all regist
 });
 
 test('the registry excludes utils itself, duplicates, other owners, and unsafe repository names', () => {
-	assert.deepEqual(readRegistry(), [
-		'synthlabs/blockbuster',
-		'synthlabs/pepo',
-		'synthlabs/pepo.chat',
-		'synthlabs/pointpit',
-		'synthlabs/scrybe',
-		'synthlabs/scrybe.cc',
-		'synthlabs/sysmon'
-	]);
+	const registry = validateRegistry(readRegistry());
+	assert.deepEqual(
+		registry.map(({ repository }) => repository),
+		[
+			'synthlabs/blockbuster',
+			'synthlabs/pepo',
+			'synthlabs/pepo.chat',
+			'synthlabs/pointpit',
+			'synthlabs/scrybe',
+			'synthlabs/scrybe.cc',
+			'synthlabs/sysmon'
+		]
+	);
+	assert.equal(registry.filter(({ ci }) => ci).length, 1);
+	assert.equal(registry.find(({ ci }) => ci).repository, PEPO);
 	for (const registry of [
 		[],
 		null,
@@ -415,10 +466,190 @@ test('the registry excludes utils itself, duplicates, other owners, and unsafe r
 		['synthlabs/pepo', 'synthlabs/pepo'],
 		['other/pepo'],
 		['synthlabs/pepo/../../utils'],
-		['synthlabs/pepo\nmain']
+		['synthlabs/pepo\nmain'],
+		[PEPO, ...CI_REPOSITORIES],
+		[{ repository: PEPO, ci: { ...CI, workflow: '../publish-release.yml' } }],
+		[{ repository: PEPO, ci: { ...CI, jobs: [] } }],
+		[{ repository: PEPO, ci: { ...CI, jobs: ['test', 'test'] } }]
 	]) {
 		assert.throws(() => validateRegistry(registry));
 	}
+});
+
+test('all consumers push before CI polling and only the exact main push can pass', async () => {
+	const other = 'synthlabs/scrybe';
+	const fake = fakeGitHub({ repositories: [PEPO, other] });
+	const { summary, intervals, check } = runWithCi(fake, {
+		repositories: [...CI_REPOSITORIES, other]
+	});
+	const [pepo, scrybe] = summary.results;
+	assert.equal(fake.successfulPatches, 2);
+	assert.equal(scrybe.ci, undefined);
+	let polls = 0;
+	await check((method, path, body, options) => {
+		assert.equal(method, 'GET');
+		assert.equal(body, undefined);
+		assert.ok(options.timeout > 0);
+		if (path.includes('/actions/workflows/')) {
+			assert.equal(
+				path,
+				`repos/${PEPO}/actions/workflows/${CI.workflow}/runs?branch=main&event=push&per_page=1&head_sha=${pepo.commitSha}`
+			);
+			polls++;
+			const wrongRuns = [
+				workflowRun(TARGET),
+				workflowRun(pepo.commitSha, { event: 'pull_request' }),
+				workflowRun(pepo.commitSha, { head_branch: 'feature' })
+			];
+			return {
+				workflow_runs: polls === 1 ? wrongRuns : [...wrongRuns, workflowRun(pepo.commitSha)]
+			};
+		}
+		assert.match(path, /runs\/17\/jobs\?filter=all/);
+		const jobs = successfulJobs();
+		jobs.push({ name: 'validation / build', status: 'in_progress' });
+		return { jobs: polls === 2 ? jobs.slice(0, 1) : jobs };
+	});
+	assert.deepEqual(intervals, [20_000, 20_000]);
+	assert.equal(pepo.ci.status, 'passed');
+});
+
+test('a required job failing or missing from a completed run fails the CI gate', async () => {
+	for (const conclusion of ['failure', 'cancelled', 'skipped', 'missing']) {
+		const { summary, intervals, check } = runWithCi(fakeGitHub());
+		const [result] = summary.results;
+		const jobs = successfulJobs();
+		if (conclusion === 'missing') jobs.pop();
+		else jobs[1].conclusion = conclusion;
+		await check((_method, path) =>
+			path.includes('/actions/workflows/')
+				? {
+						workflow_runs: [
+							workflowRun(result.commitSha, {
+								status: conclusion === 'missing' ? 'completed' : 'in_progress'
+							})
+						]
+					}
+				: { jobs }
+		);
+		assert.equal(result.status, 'updated');
+		assert.equal(result.ci.status, 'failed');
+		assert.equal(result.ci.detail, `${CI.jobs[1]} (${conclusion})`);
+		assert.equal(intervals.length, 0);
+		const markdown = formatSummary(summary);
+		assert.ok(markdown.includes(`/commit/${result.commitSha}`));
+		assert.ok(markdown.includes('/actions/runs/17'));
+	}
+});
+
+test('missing or unreachable workflow runs share the same 30-minute deadline', async () => {
+	const { summary, intervals, check } = runWithCi(fakeGitHub());
+	let calls = 0;
+	await check(() => {
+		calls++;
+		if (calls === 1) throw new GitHubApiError('Temporary outage', 503);
+		return { workflow_runs: [] };
+	});
+	assert.equal(calls, 90);
+	assert.equal(
+		intervals.reduce((total, ms) => total + ms, 0),
+		30 * 60_000
+	);
+	assert.equal(summary.results[0].ci.status, 'timed out');
+	assert.match(formatSummary(summary), /actions\/workflows\/publish-release\.yml/);
+});
+
+test('a dry run verifies CI API access with GETs and does not wait', async () => {
+	const fake = fakeGitHub();
+	const { summary, intervals, check } = runWithCi(fake, { dryRun: true });
+	const requests = [];
+	await check((method, path) => {
+		requests.push({ method, path });
+		return path.includes('/actions/workflows/')
+			? { workflow_runs: [workflowRun(OLD)] }
+			: { jobs: successfulJobs() };
+	});
+	assert.equal(summary.results[0].status, 'would-update');
+	assert.equal(summary.results[0].ci.status, 'access verified');
+	assert.equal(requests.length, 2);
+	assert.ok([...requests, ...fake.calls].every(({ method }) => method === 'GET'));
+	assert.equal(intervals.length, 0);
+});
+
+test('a dry run fails the CI access probe when the jobs endpoint denies access', async () => {
+	const { summary, intervals, check } = runWithCi(fakeGitHub(), { dryRun: true });
+	await check((_method, path) => {
+		if (path.includes('/actions/workflows/')) return { workflow_runs: [workflowRun(OLD)] };
+		throw new GitHubApiError('Resource not accessible by integration', 403);
+	});
+	assert.equal(summary.results[0].ci.status, 'failed');
+	assert.match(summary.results[0].ci.detail, /Resource not accessible/);
+	assert.equal(intervals.length, 0);
+});
+
+test('retry finds the bot commit after main moves and combines the latest result for each job', async () => {
+	const historyPath = `repos/${PEPO}/commits?sha=${RACE_HEAD}&path=utils&per_page=1`;
+	const fake = fakeGitHub();
+	const original = runWithCi(fake).summary.results[0].commitSha;
+	const { message } = fake.commits.get(original);
+	fake.states.get(PEPO).head = RACE_HEAD;
+	const start = fake.calls.length;
+	const history = [{ sha: original, author: { login: IDENTITY.name }, commit: { message } }];
+	const retryApi = (method, path, body) =>
+		path === historyPath ? history : fake.api(method, path, body);
+	const summary = propagate(retryApi, {
+		repositories: CI_REPOSITORIES,
+		dryRun: false,
+		identity: IDENTITY
+	});
+	const [retry] = summary.results;
+	assert.equal(retry.status, 'unchanged');
+	assert.equal(retry.commitSha, original);
+	assert.ok(fake.calls.slice(start).every((call) => call.method === 'GET'));
+
+	const previous = successfulJobs();
+	previous[1].conclusion = 'failure';
+	let poll = 0;
+	await checkConsumerCi(
+		(_method, path) => {
+			if (path.includes('/actions/workflows/')) {
+				poll++;
+				assert.ok(path.endsWith(`head_sha=${original}`));
+				return { workflow_runs: [workflowRun(original, { run_attempt: 2 })] };
+			}
+			return { jobs: poll === 1 ? previous : [...previous, successfulJobs(2)[1]] };
+		},
+		summary,
+		{ sleep: async (ms) => assert.equal(ms, 20_000) }
+	);
+	assert.equal(poll, 2);
+	assert.equal(retry.ci.status, 'passed');
+	assert.equal(fake.successfulPatches, 1);
+});
+
+test('a human pin and a newer pin need no downstream recheck', () => {
+	const current = fakeGitHub({ pins: { [PEPO]: TARGET } });
+	const botMessage = `chore(deps): update utils to ${TARGET.slice(0, 7)}\n\nSource: https://github.com/${SOURCE_REPOSITORY}/commit/${TARGET}`;
+	const currentApi = (method, path, body) =>
+		path.startsWith(`repos/${PEPO}/commits?`)
+			? [{ sha: INITIAL_HEAD, author: { login: 'human' }, commit: { message: botMessage } }]
+			: current.api(method, path, body);
+	const summary = propagate(currentApi, {
+		repositories: CI_REPOSITORIES,
+		dryRun: false,
+		identity: IDENTITY
+	});
+	assert.equal(summary.results[0].status, 'unchanged');
+	assert.equal(summary.results[0].ci, undefined);
+	const newer = fakeGitHub({
+		pins: { [PEPO]: NEWER },
+		sourceHead: NEWER,
+		compare: (range) => (range === `${TARGET}...${NEWER}` ? 'ahead' : 'behind')
+	});
+	const { summary: superseded } = runWithCi(newer, { targetSha: TARGET });
+	assert.equal(superseded.results[0].ci, undefined);
+	assert.equal(superseded.results[0].status, 'ahead');
+	assert.ok(newer.calls.every((call) => call.method === 'GET'));
 });
 
 test('source reads use the source token and consumer writes use the App token with structured stdin', () => {

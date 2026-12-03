@@ -1,6 +1,17 @@
 [
   "synthlabs/blockbuster",
-  "synthlabs/pepo",
+  {
+    "repository": "synthlabs/pepo",
+    "ci": {
+      "workflow": "publish-release.yml",
+      "jobs": [
+        "validation / verify (ubuntu-24.04)",
+        "validation / verify (windows-latest)",
+        "validation / verify (macos-latest)",
+        "validation / verify-ssh"
+      ]
+    }
+  },
   "synthlabs/pepo.chat",
   "synthlabs/pointpit",
   "synthlabs/scrybe",

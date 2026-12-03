@@ -22,12 +22,20 @@ for script in \
   "${script_dir}/aur/render.sh" \
   "${script_dir}/aur/render.test.sh" \
   "${script_dir}/aur/version-is-newer.sh" \
-  "${script_dir}/aur/version-is-newer.test.sh"
+  "${script_dir}/aur/version-is-newer.test.sh" \
+  "${script_dir}/macos/cleanup-keychain.sh" \
+  "${script_dir}/macos/macos.test.sh" \
+  "${script_dir}/macos/notarize.sh" \
+  "${script_dir}/macos/release-local.sh" \
+  "${script_dir}/macos/setup-keychain.sh" \
+  "${script_dir}/macos/tauri-build.sh" \
+  "${script_dir}/macos/verify.sh"
 do
   bash -n "${script}"
 done
 
 "${script_dir}/install.test.sh"
+"${script_dir}/macos/macos.test.sh"
 
 if command -v makepkg >/dev/null 2>&1; then
   "${script_dir}/aur/render.test.sh"
