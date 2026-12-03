@@ -24,37 +24,6 @@ the registry and the App installation. Pepo.chat is enrolled without an applicat
 code migration. The rollout policy removes Pepo's current main protection; other
 repository access permissions remain managed independently.
 
-## Activate the GitHub App
-
-App setup and live activation are deferred. Complete these steps before publishing
-the workflow to utils/main:
-
-1. Register an organization-owned **Synth Utils Updater** App in
-   [Synth's GitHub App settings](https://github.com/organizations/synthlabs/settings/apps/new).
-   Set a homepage of `https://github.com/synthlabs/utils`, disable the webhook, and grant
-   repository **Contents: read and write** and **Metadata: read**. No other permissions
-   or webhook subscriptions are required.
-2. Install it on selected repositories: utils, blockbuster, pepo, pepo.chat, pointpit,
-   scrybe, scrybe.cc, and sysmon. Generate a private key.
-3. Store its Client ID and PEM key in utils Actions settings:
-
-   ```sh
-   gh variable set UTILS_UPDATER_CLIENT_ID --repo synthlabs/utils --body '<APP_CLIENT_ID>'
-   gh secret set UTILS_UPDATER_PRIVATE_KEY --repo synthlabs/utils < /path/to/private-key.pem
-   ```
-
-4. Publish the consumer onboarding commits before the utils workflow. Remove Pepo's
-   classic main protection as approved, before publishing its onboarding commit:
-
-   ```sh
-   gh api --method DELETE repos/synthlabs/pepo/branches/main/protection
-   ```
-
-The App token is scoped to registry consumers. The workflow's `GITHUB_TOKEN` has only
-Contents read permission and handles source-repository reads. Pull requests run
-verification and the updater tests without creating an App token. The reusable
-verification workflow receives no App secrets. Official Actions are pinned to commit SHAs.
-
 ## Validate and operate
 
 Run the repeatable offline tests:
