@@ -81,18 +81,18 @@ entrypoint_args=(
   --pkgrel "${pkgrel}"
 )
 
-for variable in "${passthrough_vars[@]}"; do
+for variable in ${passthrough_vars[@]+"${passthrough_vars[@]}"}; do
   if [[ ! "${variable}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
     echo "invalid passthrough variable name: ${variable}" >&2
     exit 2
   fi
   entrypoint_args+=(--passthrough-var "${variable}")
-  if [[ -v "${variable}" ]]; then
+  if [[ -n "${!variable+x}" ]]; then
     environment_args+=(--env "${variable}=${!variable}")
   fi
 done
 
-"${container_runtime}" run --rm "${container_args[@]}" "${environment_args[@]}" \
+"${container_runtime}" run --rm ${container_args[@]+"${container_args[@]}"} "${environment_args[@]}" \
   --volume "${project_root}:/workspace" \
   --volume "${shared_root}:/tauri-packaging:ro" \
   --workdir /workspace \

@@ -90,8 +90,8 @@ build_environment=(
   TAURI_PACKAGING_PKGREL="${pkgrel}"
 )
 
-for variable in "${passthrough_vars[@]}"; do
-  if [[ -v "${variable}" ]]; then
+for variable in ${passthrough_vars[@]+"${passthrough_vars[@]}"}; do
+  if [[ -n "${!variable+x}" ]]; then
     build_environment+=("${variable}=${!variable}")
   fi
 done

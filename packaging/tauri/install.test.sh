@@ -2,7 +2,8 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-test_root="$(mktemp -d "${TMPDIR:-/tmp}/tauri-packaging-install-test.XXXXXXXX")"
+tmp_base="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+test_root="$(mktemp -d "${tmp_base}/tauri-packaging-install-test.XXXXXXXX")"
 project_root="${test_root}/repo with spaces"
 fake_bin="${test_root}/bin"
 make_log="${test_root}/make.log"
@@ -138,6 +139,7 @@ chmod +x "${fake_bin}"/*
 
 # shellcheck source=platform.sh
 source "${script_dir}/platform.sh"
+export TAURI_PACKAGING_UNAME_S=Linux
 assert_eq debian "$(TAURI_PACKAGING_OS_RELEASE_FILE="${ubuntu_release}" tauri_packaging_detect_platform)" \
   'Ubuntu family detection'
 assert_eq debian "$(TAURI_PACKAGING_OS_RELEASE_FILE="${debian_release}" tauri_packaging_detect_platform)" \
@@ -304,16 +306,28 @@ TAURI_PACKAGING_OS_RELEASE_FILE="${fedora_release}" \
 assert_not_contains "${build_log}" '<--bundles>'
 
 rm -f -- "${runtime_log}"
-ENABLE_INTERNAL=1 APP_LOG=debug SECRET_VALUE=hidden \
+TAURI_PACKAGING_OS_RELEASE_FILE="${cachy_release}" TAURI_PACKAGING_MACHINE=x86_64 \
+  "${script_dir}/build.sh" \
+    --project-root "${project_root}" \
+    --container-runtime "${fake_bin}/container-runtime"
+assert_contains "${runtime_log}" '<archlinux:base-devel>'
+
+rm -f -- "${runtime_log}"
+unset TAURI_PACKAGING_TEST_UNSET
+ENABLE_INTERNAL=1 APP_LOG=debug SECRET_VALUE=hidden TAURI_PACKAGING_TEST_EMPTY='' \
 TAURI_PACKAGING_OS_RELEASE_FILE="${cachy_release}" \
 TAURI_PACKAGING_MACHINE=x86_64 \
   "${script_dir}/build.sh" \
     --project-root "${project_root}" \
     --container-runtime "${fake_bin}/container-runtime" \
     --passthrough-var ENABLE_INTERNAL \
-    --passthrough-var APP_LOG
+    --passthrough-var APP_LOG \
+    --passthrough-var TAURI_PACKAGING_TEST_EMPTY \
+    --passthrough-var TAURI_PACKAGING_TEST_UNSET
 assert_contains "${runtime_log}" '<ENABLE_INTERNAL=1>'
 assert_contains "${runtime_log}" '<APP_LOG=debug>'
+assert_contains "${runtime_log}" '<TAURI_PACKAGING_TEST_EMPTY=>'
+assert_not_contains "${runtime_log}" '<TAURI_PACKAGING_TEST_UNSET=>'
 assert_not_contains "${runtime_log}" 'SECRET_VALUE'
 
 makefile="${project_root}/Makefile"

@@ -66,7 +66,7 @@ case "${platform}" in
     if [[ -n "${container_runtime}" ]]; then
       args+=(--container-runtime "${container_runtime}")
     fi
-    for variable in "${passthrough_vars[@]}"; do
+    for variable in ${passthrough_vars[@]+"${passthrough_vars[@]}"}; do
       args+=(--passthrough-var "${variable}")
     done
     exec "${script_dir}/arch/container-build.sh" "${args[@]}"

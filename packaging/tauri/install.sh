@@ -74,7 +74,7 @@ fail_artifact_count() {
   exit 1
 }
 
-resolve_override() {
+resolve_artifact() {
   local path="$1"
 
   if [[ "${path}" != /* ]]; then
@@ -84,7 +84,7 @@ resolve_override() {
     echo "install artifact does not exist: ${path}" >&2
     exit 1
   fi
-  realpath -e -- "${path}"
+  realpath -- "${path}"
 }
 
 find_fresh_artifact() {
@@ -102,9 +102,9 @@ find_fresh_artifact() {
   fi
 
   if (( ${#matches[@]} != 1 )); then
-    fail_artifact_count "${description}" "${matches[@]}"
+    fail_artifact_count "${description}" ${matches[@]+"${matches[@]}"}
   fi
-  realpath -e -- "${matches[0]}"
+  resolve_artifact "${matches[0]}"
 }
 
 require_command() {
@@ -135,7 +135,7 @@ case "${platform}" in
 esac
 
 if [[ -n "${artifact_override}" ]]; then
-  artifact="$(resolve_override "${artifact_override}")"
+  artifact="$(resolve_artifact "${artifact_override}")"
 else
   cargo_metadata="$(
     "${cargo_command}" metadata \
