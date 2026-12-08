@@ -14,7 +14,9 @@ const disconnect = connectErrorCapture(errors, window);
 
 Call all three cleanup functions when the presentation host unmounts. Passing
 `window` enables uncaught-exception and unhandled-rejection capture; omit it for
-native capture only. Native capture subscribes before replaying the most recent
+native capture only. Pass `{ captureNative: false }` as the third argument in
+secondary webviews when the main window owns native notifications. Native
+capture subscribes before replaying the most recent
 16 records and deduplicates overlapping records by ID. The continuous event is
 `inbound://error-captured`; `inbound://error-detected` keeps its legacy session limit.
 
@@ -31,10 +33,10 @@ deadline. Opening a report freezes its error context, removes the selected toast
 and pauses other notifications until `closeReport()`.
 
 Do not also call an unmarked error logger for a handled failure. `logHandledError`
-preserves its diagnostic log with `inbound.handled=true`, which Inbound excludes
-from automatic capture. Native diagnostics whose outcomes have another owner can
-use `capture::HANDLED_TARGET`; filtering an application's capture target leaves its
-other log targets intact. Panics are captured independently.
+uses the `log_handled` Inbound command to write the diagnostic to
+`capture::HANDLED_TARGET`. Native diagnostics whose outcomes have another owner
+can use the same target. Inbound excludes that target from automatic capture.
+Other log targets still receive the diagnostic. Panics are captured independently.
 
 ## Custom report UI
 
@@ -48,8 +50,8 @@ Report uploads have a ten-minute deadline and never resubmit automatically.
 form and selected error remain available after a failed or canceled attempt;
 delivery may be uncertain, so resubmission requires an explicit action.
 `submitReport(input, { signal })` exposes the same cancellation to custom UIs.
-Include `register_submission` and `cancel_submission` from the current
-`inbound-build::COMMANDS` when registering plugin permissions.
+Use the current `inbound-build::COMMANDS` when registering plugin permissions.
+This list includes `log_handled`, `register_submission`, and `cancel_submission`.
 
 Set `submitSnapshot` to send the prefilled error that the user reviewed. The
 optional `ReportInput.error` is preferred over the latest native error; omitted

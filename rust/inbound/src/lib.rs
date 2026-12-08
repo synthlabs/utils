@@ -60,6 +60,7 @@ pub fn init<R: Runtime>(config: Config<R>) -> TauriPlugin<R> {
             preview_config,
             preview_error,
             captured_errors,
+            log_handled,
             submit,
             register_submission,
             cancel_submission,
@@ -133,6 +134,11 @@ fn preview_error() -> Option<ErrorContext> {
 #[tauri::command]
 fn captured_errors() -> Vec<capture::CapturedError> {
     capture::captured_errors()
+}
+
+#[tauri::command]
+fn log_handled(message: String) {
+    tauri_plugin_log::log::error!(target: capture::HANDLED_TARGET, "{message}");
 }
 
 #[tauri::command]

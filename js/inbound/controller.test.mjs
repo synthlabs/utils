@@ -186,7 +186,7 @@ test('stopping the presentation cancels timers and can safely resume', () => {
 	assert.equal(notices(h).length, 0);
 });
 
-function bridge(controller, listen, capturedErrors) {
+function bridge(controller, listen, capturedErrors, options) {
 	const listeners = new Map(),
 		logs = [];
 	const target = {
@@ -201,8 +201,8 @@ function bridge(controller, listen, capturedErrors) {
 		'./capture.ts',
 		{
 			'@tauri-apps/api/event': { listen },
-			'@tauri-apps/plugin-log': {
-				error: async (message, options) => logs.push({ message, options })
+			'@tauri-apps/api/core': {
+				invoke: async (command, args) => logs.push({ command, ...args })
 			},
 			'./client': { capturedErrors },
 			'./controller': load('./controller.ts')
@@ -210,7 +210,7 @@ function bridge(controller, listen, capturedErrors) {
 		{ console: { error() {} } }
 	);
 	return {
-		disconnect: api.connectErrorCapture(controller, target),
+		disconnect: api.connectErrorCapture(controller, target, options),
 		listeners,
 		logs
 	};
@@ -256,6 +256,32 @@ test('native subscription is installed before replay and cleaned up when mountin
 	assert.equal(snapshots, 0);
 });
 
+test('secondary webviews skip native capture while handling local errors', async () => {
+	const h = harness();
+	let subscriptions = 0;
+	let snapshots = 0;
+	const b = bridge(
+		h.controller,
+		async () => {
+			subscriptions++;
+			return () => {};
+		},
+		async () => {
+			snapshots++;
+			return [];
+		},
+		{ captureNative: false }
+	);
+	b.listeners.get('unhandledrejection')({ reason: 'local failure' });
+	await flush();
+	assert.equal(subscriptions, 0);
+	assert.equal(snapshots, 0);
+	assert.equal(notices(h)[0].error.message, 'local failure');
+	b.disconnect();
+	assert.equal(b.listeners.size, 0);
+	h.stop();
+});
+
 test('capture bridge failures are logged as handled without a recursive error toast', async () => {
 	const h = harness();
 	const b = bridge(
@@ -267,6 +293,7 @@ test('capture bridge failures are logged as handled without a recursive error to
 	);
 	await flush();
 	assert.equal(notices(h).length, 0);
-	assert.equal(b.logs[0].options.keyValues['inbound.handled'], 'true');
+	assert.match(b.logs[0].message, /^\[inbound\.capture\] Error: bridge unavailable/);
+	assert.equal(b.logs[0].command, 'plugin:inbound|log_handled');
 	b.disconnect();
 });

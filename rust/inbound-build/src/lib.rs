@@ -9,6 +9,7 @@ pub const COMMANDS: &[&str] = &[
     "preview_config",
     "preview_error",
     "captured_errors",
+    "log_handled",
     "register_submission",
     "cancel_submission",
     "submit",
