@@ -214,6 +214,43 @@ mod tests {
     }
 
     #[test]
+    fn formatted_handled_diagnostics_reach_logs_without_being_captured() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let received = output.clone();
+        let (_, logger) = fern::Dispatch::new()
+            .format(|callback, message, _record| {
+                callback.finish(format_args!("formatted {message}"))
+            })
+            .chain(fern::Output::call(move |record| {
+                received
+                    .lock()
+                    .unwrap()
+                    .push((record.args().to_string(), should_capture(record)));
+            }))
+            .into_log();
+
+        for (target, message) in [
+            (HANDLED_TARGET, "duplicate message refusal"),
+            ("native", "unexpected error"),
+        ] {
+            logger.log(
+                &log::Record::builder()
+                    .level(log::Level::Error)
+                    .target(target)
+                    .args(format_args!("{message}"))
+                    .build(),
+            );
+        }
+        assert_eq!(
+            *output.lock().unwrap(),
+            [
+                ("formatted duplicate message refusal".to_owned(), false),
+                ("formatted unexpected error".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
     fn handled_diagnostics_and_warnings_do_not_trigger_capture() {
         let mut record = log::Record::builder();
         record.level(log::Level::Error).target("webview");
