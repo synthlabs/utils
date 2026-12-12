@@ -15,9 +15,20 @@ export default mergeConfig(base, {
 						'**/dist/**',
 						'**/build/**',
 						'**/target/**',
+						'js/motion/**',
+						'js/updater/**',
 						'js/translate/**',
 						'js/i18n/**'
 					]
+				}
+			},
+			{
+				extends: true,
+				plugins: [svelte({ configFile: false })],
+				resolve: { conditions: ['browser'] },
+				test: {
+					name: 'motion-updater',
+					include: ['js/motion/**/*.test.ts', 'js/updater/**/*.test.ts']
 				}
 			},
 			{
