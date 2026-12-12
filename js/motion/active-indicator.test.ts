@@ -32,10 +32,10 @@ describe('ActiveIndicator', () => {
 	});
 
 	it('snaps silently on first mount, slides on key change, and snaps on resize', () => {
-		let queuedFrame: FrameRequestCallback | null = null;
+		const queuedFrames: FrameRequestCallback[] = [];
 		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-			queuedFrame = cb;
-			return 1;
+			queuedFrames.push(cb);
+			return queuedFrames.length;
 		});
 		vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
@@ -51,7 +51,8 @@ describe('ActiveIndicator', () => {
 		expect(indicator.top).toBe(4);
 		expect(indicator.height).toBe(32);
 
-		queuedFrame?.(16);
+		expect(queuedFrames).toHaveLength(1);
+		queuedFrames.shift()?.(16);
 		expect(indicator.animatePresence).toBe(true);
 
 		indicator.sync(container, '/overlay', second);
