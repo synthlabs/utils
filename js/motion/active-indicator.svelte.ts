@@ -62,8 +62,7 @@ export class ActiveIndicator {
 			return;
 		}
 
-		const switchedFromVisible =
-			this.#lastActiveKey !== null && this.#lastActiveKey !== activeKey;
+		const switchedFromVisible = this.#lastActiveKey !== null && this.#lastActiveKey !== activeKey;
 		this.sliding = switchedFromVisible;
 		this.top = rect.top;
 		this.height = rect.height;

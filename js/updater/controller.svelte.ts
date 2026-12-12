@@ -307,8 +307,7 @@ export class UpdateToastController {
 				await this.update.download((event) => handleDownloadEvent(event, false));
 				if (this.disposed) return;
 
-				if (!(await this.beat.waitRemaining(downloadStartedAt, this.downloadBeatMs)))
-					return;
+				if (!(await this.beat.waitRemaining(downloadStartedAt, this.downloadBeatMs))) return;
 
 				if (this.isWindows) {
 					// On Windows, install() launches NSIS and exits immediately, so run the
@@ -329,8 +328,7 @@ export class UpdateToastController {
 			} else if (this.update.downloadAndInstall) {
 				await this.update.downloadAndInstall((event) => handleDownloadEvent(event, true));
 				if (this.disposed) return;
-				if (!(await this.beat.waitRemaining(downloadStartedAt, this.downloadBeatMs)))
-					return;
+				if (!(await this.beat.waitRemaining(downloadStartedAt, this.downloadBeatMs))) return;
 			} else {
 				throw new Error('Update handle does not support installation.');
 			}
@@ -434,8 +432,7 @@ export async function checkForAppUpdates(
 		} catch (error) {
 			if (options.signal?.aborted) return null;
 			const retryInMs =
-				Math.min(15000 * 2 ** Math.min(attempt++, 5), 300000) +
-				Math.floor(Math.random() * 1000);
+				Math.min(15000 * 2 ** Math.min(attempt++, 5), 300000) + Math.floor(Math.random() * 1000);
 			options.onStatus?.({ error, retryInMs });
 			if (Date.now() - lastLog >= 300000) {
 				Logger.warn(
