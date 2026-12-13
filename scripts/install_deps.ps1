@@ -95,8 +95,11 @@ function Invoke-SharedChecks {
 
     Write-Step 'Windows dependencies'
 
-    Test-Tool 'winget' { Get-Command winget -ErrorAction SilentlyContinue } `
-        'install App Installer from the Microsoft Store' -HintOnly
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Write-Ok 'winget'
+    } else {
+        Write-Warn 'winget' 'not installed -- install App Installer from the Microsoft Store if missing tools need winget'
+    }
 
     Test-Tool 'cmake' { Get-Command cmake -ErrorAction SilentlyContinue } `
         'winget install --accept-source-agreements --accept-package-agreements -e --id Kitware.CMake'
@@ -138,9 +141,14 @@ function Invoke-SharedChecks {
 
 function Initialize-Submodules {
     $gitmodules = Join-Path $script:Root '.gitmodules'
-    if (Test-Path $gitmodules) {
+    if (-not (Test-Path $gitmodules)) { return }
+    # Only init uninitialized submodules (status prefixed with `-`). Don't
+    # force-reset already-initialized ones - that would silently revert any
+    # in-progress pointer bumps the user hasn't committed yet.
+    $uninitialized = (& git -C $script:Root submodule status) | Where-Object { $_ -match '^-' }
+    if ($uninitialized) {
         Write-Step 'git submodule update --init --recursive'
-        git submodule update --init --recursive
+        git -C $script:Root submodule update --init --recursive
     }
 }
 
