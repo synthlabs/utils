@@ -32,7 +32,7 @@ MISSING=()
 APT_PKGS=()
 APT_TRACKED=()
 
-# check_tool <name> <check-cmd> <install-hint>
+# check_tool <name> <check-cmd> <install-hint> [hint-only]
 # Runs <check-cmd>. In install mode, executes <install-hint> on failure and re-checks.
 check_tool() {
     local name="$1" check_cmd="$2" hint="$3"
@@ -40,7 +40,7 @@ check_tool() {
         ok "$name"
         return 0
     fi
-    if [[ "$MODE" == "install" ]]; then
+    if [[ "$MODE" == "install" && "${4:-}" != "hint-only" ]]; then
         info "installing: $name"
         if eval "$hint" && eval "$check_cmd" >/dev/null 2>&1; then
             ok "$name (installed)"
@@ -92,7 +92,7 @@ apply_apt_batch() {
 
 pnpm_pinned_version() {
     [[ -f "${ROOT}/package.json" ]] || return 0
-    sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@([0-9.]+)".*/\1/p' "${ROOT}/package.json"
+    sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@([0-9.]+(-[0-9A-Za-z.-]+)?)(\+[^"]+)?".*/\1/p' "${ROOT}/package.json"
 }
 
 init_submodules() {
@@ -152,9 +152,20 @@ check_shared() {
 
     local pinned
     pinned=$(pnpm_pinned_version || true)
-    check_tool "pnpm${pinned:+ $pinned}" \
-        "command -v pnpm" \
-        "corepack enable && corepack prepare pnpm@${pinned:-latest} --activate"
+    if [[ "$pinned" == 12.* ]]; then
+        local version check_version="version=\$(pnpm --version) && [[ \$version == '$pinned' ]]"
+        if command -v pnpm >/dev/null 2>&1; then
+            check_tool "pnpm $pinned" "$check_version" \
+                "repair or replace the existing pnpm on PATH so pnpm --version reports $pinned" hint-only
+        else
+            check_tool "pnpm $pinned" "$check_version" "npm install --global pnpm@$pinned"
+        fi
+    else
+        pinned=${pinned%%-*}
+        check_tool "pnpm${pinned:+ $pinned}" \
+            "command -v pnpm" \
+            "corepack enable && corepack prepare pnpm@${pinned:-latest} --activate"
+    fi
 }
 
 check_secrets_tools() {

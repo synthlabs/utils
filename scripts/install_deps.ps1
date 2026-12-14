@@ -7,7 +7,7 @@
     <repo-root>\.install_deps.ps1 (dot-sourced if present).
 
 .PARAMETER CI
-    Install missing dependencies non-interactively via winget and corepack.
+    Install missing dependencies non-interactively, including pnpm 12 via npm.
     Without -CI, the script only checks and prints install hints.
 #>
 
@@ -75,7 +75,7 @@ function Get-PnpmPinnedVersion {
     $pkgPath = Join-Path $script:Root 'package.json'
     if (-not (Test-Path $pkgPath)) { return $null }
     $pkg = Get-Content -Raw -Path $pkgPath | ConvertFrom-Json
-    if ($pkg.packageManager -match '^pnpm@([0-9.]+)') { return $Matches[1] }
+    if ($pkg.packageManager -match '^pnpm@([0-9.]+(?:-[0-9A-Za-z.-]+)?)(?:\+[^\s]+)?$') { return $Matches[1] }
     return $null
 }
 
@@ -114,10 +114,24 @@ function Invoke-SharedChecks {
         'winget install -e --id OpenJS.NodeJS.LTS' -HintOnly
 
     $pinned = Get-PnpmPinnedVersion
-    $pnpmName = if ($pinned) { "pnpm $pinned" } else { 'pnpm' }
-    $pnpmPkg  = if ($pinned) { "pnpm@$pinned" } else { 'pnpm@latest' }
-    Test-Tool $pnpmName { Get-Command pnpm -ErrorAction SilentlyContinue } `
-        "corepack enable; corepack prepare $pnpmPkg --activate"
+    if ($pinned -like '12.*') {
+        $checkVersion = {
+            $version = & pnpm --version 2>$null
+            $? -and ([string]$version).Trim() -eq $pinned
+        }
+        if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+            Test-Tool "pnpm $pinned" $checkVersion `
+                "repair or replace the existing pnpm on PATH so pnpm --version reports $pinned" -HintOnly
+        } else {
+            Test-Tool "pnpm $pinned" $checkVersion "npm.cmd install --global pnpm@$pinned"
+        }
+    } else {
+        $pinned = $pinned -replace '-.*$', ''
+        $pnpmName = if ($pinned) { "pnpm $pinned" } else { 'pnpm' }
+        $pnpmPkg  = if ($pinned) { "pnpm@$pinned" } else { 'pnpm@latest' }
+        Test-Tool $pnpmName { Get-Command pnpm -ErrorAction SilentlyContinue } `
+            "corepack enable; corepack prepare $pnpmPkg --activate"
+    }
 
     Write-Step 'release scripting tools'
 
