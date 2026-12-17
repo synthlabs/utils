@@ -1,7 +1,7 @@
 # Third-party notices
 
-- **fxtranslate 0.5.0**: MPL-2.0. Unmodified dependency, with its upstream notices
-  retained by Cargo. [Source and license](https://github.com/gregtatum/translations/tree/fxtranslate-v0.5.0/inference-rs/crates/fxtranslate).
+- **fxtranslate 0.5.1**: MPL-2.0. Unmodified dependency, with its upstream notices
+  retained by Cargo. [Source and license](https://github.com/gregtatum/translations/tree/fxtranslate-v0.5.1/inference-rs/crates/fxtranslate).
 - **Mozilla translation models**: the upstream repository states MPL-2.0 for model
   files. [Upstream model/license statement](https://github.com/mozilla/translations/blob/main/README.md).
   The test descriptors identify Mozilla v3.1 base-memory Russian→English and

@@ -7,7 +7,7 @@ inference and the local store require neither Tauri nor an async runtime.
 optional `model-downloads` feature. Opening the store and all inference operations
 remain local.
 
-The initial backend is `fxtranslate = 0.5.0` with default features disabled and
+The initial backend is `fxtranslate = 0.5.1` with default features disabled and
 `portable`, `lean-embed`, `mmap`, and `threads` enabled. The initial validated
 models are Mozilla v3.1 base-memory Russian↔English. Other compatible direct-pair
 models can be registered; they have not been validated here. There is no pivoting

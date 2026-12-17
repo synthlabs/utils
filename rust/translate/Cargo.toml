@@ -19,15 +19,15 @@ tauri-test = ["tauri-plugin", "tauri/test"]
 
 [dependencies]
 httpdate = { version = "1", optional = true }
-fxtranslate = { version = "=0.5.0", default-features = false, features = ["portable", "lean-embed", "mmap", "threads"] }
+fxtranslate = { version = "=0.5.1", default-features = false, features = ["portable", "lean-embed", "mmap", "threads"] }
 reqwest = { version = "0.13.5", optional = true, default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-specta = { version = "=2.0.0-rc.28", optional = true, features = ["derive"] }
+specta = { version = "=2.0.0-rc.29", optional = true, features = ["derive"] }
 sha2 = "0.11"
 tempfile = "3"
-tauri = { version = "2.12.7", optional = true, default-features = false }
+tauri = { version = "2.13.1", optional = true, default-features = false }
 translate-build = { path = "../translate-build", optional = true }
 thiserror = "2"
 tokio = { version = "1", optional = true, features = ["rt", "sync", "time", "macros"] }
@@ -35,9 +35,9 @@ whatlang = "=0.18.0"
 zstd = { version = "0.14.4", optional = true, default-features = false }
 
 [dev-dependencies]
-specta-serde = "=0.0.15"
-specta-typescript = "=0.0.15"
-specta-util = "=0.0.15"
+specta-serde = "=0.0.16"
+specta-typescript = "=0.0.16"
+specta-util = "=0.0.16"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [[example]]

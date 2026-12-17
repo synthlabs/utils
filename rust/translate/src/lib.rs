@@ -30,6 +30,10 @@ pub use types::*;
 pub use workload::*;
 #[cfg(any(feature = "catalog-http", feature = "model-downloads"))]
 pub(crate) fn ensure_tls_provider() {
+    #[allow(
+        deprecated,
+        reason = "Retain the ring provider until a post-quantum provider is selected"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 

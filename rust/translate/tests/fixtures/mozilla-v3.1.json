@@ -4,7 +4,7 @@
 		"architecture": "base-memory",
 		"license": "MPL-2.0",
 		"license_source": "https://github.com/mozilla/translations/blob/main/README.md",
-		"runtime_source": "https://github.com/gregtatum/translations/tree/fxtranslate-v0.5.0/inference-rs/crates/fxtranslate",
+		"runtime_source": "https://github.com/gregtatum/translations/tree/fxtranslate-v0.5.1/inference-rs/crates/fxtranslate",
 		"artifact_source": "https://firefox.settings.services.mozilla.com/v1/buckets/main-workspace/collections/translations-models-v2/records",
 		"hashes": "SHA-256 of decompressed files; frozen during the 2026-10-31 Windows evaluation"
 	},

@@ -17,6 +17,10 @@ pub struct WebhookTransport {
 
 impl WebhookTransport {
     pub fn new(app: AppId) -> Self {
+        #[allow(
+            deprecated,
+            reason = "Retain the ring provider until a post-quantum provider is selected"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self {
             app,
