@@ -120,6 +120,20 @@ fn hosted_revisions_load_translate_and_release_store_guards() {
         for result in core.translate_batch(&batch) {
             assert!(matches!(result.unwrap(), TranslationOutcome::Translated(_)));
         }
+        let mut byte_fallback = TranslationRequest::new(
+            "@les0 [en]->[ru]: 😇 Это всего лишь игра. https://t.me/+MadCQfaU",
+            Language::ENGLISH,
+        );
+        byte_fallback.source = SourceLanguage::Explicit(Language::RUSSIAN);
+        let TranslationOutcome::Translated(decoded) = core.translate(&byte_fallback).unwrap()
+        else {
+            panic!("expected translation for byte-fallback regression input")
+        };
+        assert!(
+            !decoded.text.contains("<0x"),
+            "decoded translation leaked byte-fallback tokens: {:?}",
+            decoded.text
+        );
         for model in catalog.models() {
             assert!(core.unregister_model(model.id()));
             assert!(store.exclusive(model.pair()).is_ok());

@@ -214,10 +214,10 @@ impl TranslationCore {
             };
             let mut eligible = Vec::new();
             for (index, detection) in entries {
-                let actual = match backend_call("tokenization", || {
-                    Ok(engine.source_token_count(&requests[index].text))
+                let ids = match backend_call("tokenization", || {
+                    Ok(engine.encode_source(&requests[index].text))
                 }) {
-                    Ok(actual) => actual,
+                    Ok(ids) => ids,
                     Err(detail) => {
                         results[index] = Some(Err(TranslationError::Inference {
                             model_id: model.descriptor.id.clone(),
@@ -226,32 +226,40 @@ impl TranslationCore {
                         continue;
                     }
                 };
+                let actual = ids.len();
                 if actual > self.options.max_source_tokens {
                     results[index] = Some(Err(TranslationError::InputTooLong {
                         actual,
                         limit: self.options.max_source_tokens,
                     }));
                 } else {
-                    eligible.push((index, detection));
+                    eligible.push((index, detection, ids));
                 }
             }
-            for chunk in eligible.chunks(self.options.native_batch_size) {
-                let inputs: Vec<&str> = chunk
-                    .iter()
-                    .map(|(index, _)| requests[*index].text.as_str())
-                    .collect();
-                let translated = backend_call("inference", || engine.translate_batch(&inputs))
-                    .and_then(|outputs| {
-                        if outputs.len() != inputs.len() {
-                            Err(format!(
-                                "expected {} outputs, received {}",
-                                inputs.len(),
-                                outputs.len()
-                            ))
-                        } else {
-                            Ok(outputs)
-                        }
-                    });
+            let mut pending = eligible.into_iter();
+            while pending.len() > 0 {
+                let chunk_len = self.options.native_batch_size.min(pending.len());
+                let mut chunk = Vec::with_capacity(chunk_len);
+                let mut inputs = Vec::with_capacity(chunk_len);
+                let mut sentences = Vec::with_capacity(chunk_len);
+                for (index, detection, ids) in pending.by_ref().take(chunk_len) {
+                    chunk.push((index, detection));
+                    inputs.push(requests[index].text.as_str());
+                    sentences.push(ids);
+                }
+                let translated =
+                    backend_call("inference", || engine.translate_batch(&inputs, &sentences))
+                        .and_then(|outputs| {
+                            if outputs.len() != inputs.len() {
+                                Err(format!(
+                                    "expected {} outputs, received {}",
+                                    inputs.len(),
+                                    outputs.len()
+                                ))
+                            } else {
+                                Ok(outputs)
+                            }
+                        });
                 match translated {
                     Ok(outputs) => {
                         for ((index, detection), text) in chunk.iter().zip(outputs) {
@@ -267,7 +275,7 @@ impl TranslationCore {
                     }
                     Err(detail) => {
                         for (index, _) in chunk {
-                            results[*index] = Some(Err(TranslationError::Inference {
+                            results[index] = Some(Err(TranslationError::Inference {
                                 model_id: model.descriptor.id.clone(),
                                 detail: detail.clone(),
                             }));

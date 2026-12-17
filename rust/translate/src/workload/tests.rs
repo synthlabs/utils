@@ -92,11 +92,16 @@ impl EngineLoader for Loader {
 }
 
 impl InferenceEngine for Engine {
-    fn source_token_count(&self, text: &str) -> usize {
-        text.split_whitespace().count() + 1
+    fn encode_source(&self, text: &str) -> Vec<u32> {
+        vec![0; text.split_whitespace().count() + 1]
     }
 
-    fn translate_batch(&self, texts: &[&str]) -> Result<Vec<String>, String> {
+    fn translate_batch(
+        &self,
+        texts: &[&str],
+        sentences: &[Vec<u32>],
+    ) -> Result<Vec<String>, String> {
+        assert_eq!(texts.len(), sentences.len());
         let active = self.1.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.1.peak_active.fetch_max(active, Ordering::SeqCst);
         self.1.calls.fetch_add(1, Ordering::SeqCst);

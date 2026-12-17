@@ -248,10 +248,15 @@ impl EngineLoader for Loader {
 }
 
 impl InferenceEngine for Engine {
-    fn source_token_count(&self, _: &str) -> usize {
-        2
+    fn encode_source(&self, _: &str) -> Vec<u32> {
+        vec![0, 0]
     }
-    fn translate_batch(&self, texts: &[&str]) -> Result<Vec<String>, String> {
+    fn translate_batch(
+        &self,
+        texts: &[&str],
+        sentences: &[Vec<u32>],
+    ) -> Result<Vec<String>, String> {
+        assert_eq!(texts.len(), sentences.len());
         self.0.entered.notify_one();
         let mut blocked = self.0.blocked.lock().unwrap();
         while *blocked {

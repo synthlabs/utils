@@ -166,3 +166,164 @@ fn non_string_backend_panics_are_reported() {
         Err("backend panicked during inference: non-string panic payload".to_owned())
     );
 }
+
+fn byte_fallback_tokenizer(extra: &[(&str, u8)]) -> Vec<u8> {
+    let mut pieces: Vec<(String, u8)> = vec![("</s>".to_owned(), 3), ("<unk>".to_owned(), 2)];
+    for byte in 0u8..=255 {
+        pieces.push((format!("<0x{byte:02X}>"), 6));
+    }
+    for &(piece, kind) in extra {
+        pieces.push((piece.to_owned(), kind));
+    }
+    let refs: Vec<(&str, u8)> = pieces.iter().map(|(p, k)| (p.as_str(), *k)).collect();
+    tokenizer(&refs)
+}
+
+#[test]
+fn target_decoder_matches_normal_pieces_and_skips_control_and_unknown() {
+    let bytes = tokenizer(&[
+        ("</s>", 3),
+        ("<unk>", 2),
+        ("▁Hello", 1),
+        ("▁world", 1),
+        ("!", 4),
+    ]);
+    let vocab = SpmVocab::from_bytes(&bytes);
+    let decoder = TargetDecoder::from_spm_bytes(&bytes).unwrap();
+    assert_eq!(decoder.len(), vocab.len());
+
+    let ids = [0, 2, 1, 3, 4, 0, 999];
+    assert_eq!(decoder.decode(&ids), "Hello world!");
+    assert_eq!(decoder.decode(&ids), vocab.decode(&ids));
+}
+
+#[test]
+fn target_decoder_decodes_multibyte_emoji_and_ascii_byte_fallback_pieces() {
+    let bytes = byte_fallback_tokenizer(&[
+        ("▁", 1),
+        ("TEO", 1),
+        ("les0", 1),
+        ("▁[en]-", 1),
+        ("[ru]:", 1),
+        ("▁Very", 1),
+        ("▁nice", 1),
+        ("▁today", 1),
+        ("jackaa", 1),
+        ("https://t.me/", 1),
+        ("MadC", 1),
+        ("faU", 1),
+    ]);
+    let decoder = TargetDecoder::from_spm_bytes(&bytes).unwrap();
+    let byte_id = |b: u8| 2u32 + u32::from(b);
+    let base = 258u32;
+
+    // 😇 (F0 9F 98 87) immediately before normal piece "TEO"
+    let emoji_ids = [
+        base,
+        byte_id(0xF0),
+        byte_id(0x9F),
+        byte_id(0x98),
+        byte_id(0x87),
+        base + 1,
+    ];
+    assert_eq!(decoder.decode(&emoji_ids), "😇TEO");
+
+    // @jackaa__ [en]->[ru]: Very nice today
+    let mention_ids = [
+        base,
+        byte_id(b'@'),
+        base + 8,
+        byte_id(b'_'),
+        byte_id(b'_'),
+        base + 3,
+        byte_id(b'>'),
+        base + 4,
+        base + 5,
+        base + 6,
+        base + 7,
+    ];
+    assert_eq!(
+        decoder.decode(&mention_ids),
+        "@jackaa__ [en]->[ru]: Very nice today"
+    );
+
+    // https://t.me/+MadCQfaU with byte-fallback '+' (0x2B) and 'Q' (0x51)
+    let url_ids = [
+        base,
+        base + 9,
+        byte_id(b'+'),
+        base + 10,
+        byte_id(b'Q'),
+        base + 11,
+    ];
+    assert_eq!(decoder.decode(&url_ids), "https://t.me/+MadCQfaU");
+}
+
+#[test]
+fn target_decoder_preserves_literal_hex_text_and_byte_encoded_space_marker() {
+    let bytes = byte_fallback_tokenizer(&[("▁<0x40>", 1), ("▁<0xF0>", 4), ("▁literal", 1)]);
+    let decoder = TargetDecoder::from_spm_bytes(&bytes).unwrap();
+    let byte_id = |b: u8| 2u32 + u32::from(b);
+    let base = 258u32;
+
+    // Normal/user-defined pieces literally spelled "<0x40>" or "<0xF0>" are never rewritten.
+    assert_eq!(decoder.decode(&[base, base + 1]), "<0x40> <0xF0>");
+
+    // Byte-encoded U+2581 ('▁' = E2 96 81) stays literal '▁' instead of turning into a space.
+    assert_eq!(
+        decoder.decode(&[byte_id(0xE2), byte_id(0x96), byte_id(0x81), base + 2]),
+        "\u{2581} literal"
+    );
+}
+
+#[test]
+fn target_decoder_uses_utf8_lossy_replacement_for_invalid_byte_sequences() {
+    let bytes = byte_fallback_tokenizer(&[("▁hi", 1), ("▁bye", 1)]);
+    let decoder = TargetDecoder::from_spm_bytes(&bytes).unwrap();
+    let byte_id = |b: u8| 2u32 + u32::from(b);
+    let base = 258u32;
+
+    // Truncated 4-byte emoji prefix followed by normal text -> single U+FFFD + text.
+    assert_eq!(
+        decoder.decode(&[byte_id(0xF0), byte_id(0x9F), base + 1]),
+        "\u{FFFD} bye"
+    );
+    // Stray continuation byte and invalid bytes.
+    assert_eq!(
+        decoder.decode(&[base, byte_id(0x87), byte_id(0xFF), base + 1]),
+        "hi\u{FFFD}\u{FFFD} bye"
+    );
+    // Broken byte runs separated by <unk> must not be glued into a valid UTF-8 char (C3 A9 = 'é').
+    assert_eq!(
+        decoder.decode(&[byte_id(0xC3), 1, byte_id(0xA9)]),
+        "\u{FFFD}\u{FFFD}"
+    );
+}
+
+#[test]
+fn target_decoder_round_trips_fxtranslate_byte_fallback_encoding() {
+    let bytes = byte_fallback_tokenizer(&[("▁", 1), ("▁hello", 1), ("▁world", 1)]);
+    let vocab = SpmVocab::from_bytes(&bytes);
+    let decoder = TargetDecoder::from_spm_bytes(&bytes).unwrap();
+
+    let input = "😇 @hello->world **__+Q";
+    let encoded = vocab.encode_with_eos(input);
+    // Confirm fxtranslate emits literal <0xNN> while TargetDecoder reconstructs the original text.
+    assert!(vocab.decode(&encoded).contains("<0x"));
+    assert_eq!(decoder.decode(&encoded), input);
+}
+
+#[test]
+fn target_decoder_rejects_malformed_protobuf_without_panicking() {
+    // Truncated varint.
+    assert!(TargetDecoder::from_spm_bytes(&[0x80]).is_err());
+    // Overflowing length-delimited field.
+    let mut overflow = vec![0x0a];
+    overflow.extend_from_slice(&[0xff; 9]);
+    overflow.push(0x01);
+    assert!(TargetDecoder::from_spm_bytes(&overflow).is_err());
+    // Unsupported wire type (3 = start group).
+    assert!(TargetDecoder::from_spm_bytes(&[(1 << 3) | 3]).is_err());
+    // Truncated fixed32 field inside a SentencePiece submessage.
+    assert!(TargetDecoder::from_spm_bytes(&[0x0a, 0x02, 0x15, 0x00]).is_err());
+}

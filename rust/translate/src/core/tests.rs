@@ -25,10 +25,12 @@ const EN_RU: LanguagePair = LanguagePair {
 struct Control {
     loads: AtomicUsize,
     drops: AtomicUsize,
+    encode_calls: AtomicUsize,
     fail_next_load: AtomicBool,
     panic_next_load: AtomicBool,
     descriptors: Mutex<Vec<ModelDescriptor>>,
     batches: Mutex<Vec<(String, Vec<String>)>>,
+    encoded_batches: Mutex<Vec<Vec<Vec<u32>>>>,
     check_drop_guard: Mutex<Option<crate::ModelStore>>,
 }
 
@@ -67,16 +69,30 @@ impl Drop for MockEngine {
 }
 
 impl InferenceEngine for MockEngine {
-    fn source_token_count(&self, text: &str) -> usize {
+    fn encode_source(&self, text: &str) -> Vec<u32> {
+        let call = self.1.encode_calls.fetch_add(1, Ordering::SeqCst) as u32;
         assert_ne!(text, "tokenizer-panic", "tokenizer panic");
-        text.split_whitespace().count() + 1
+        let count = text.split_whitespace().count() + 1;
+        (0..count)
+            .map(|offset| call * 1000 + offset as u32)
+            .collect()
     }
 
-    fn translate_batch(&self, texts: &[&str]) -> Result<Vec<String>, String> {
+    fn translate_batch(
+        &self,
+        texts: &[&str],
+        sentences: &[Vec<u32>],
+    ) -> Result<Vec<String>, String> {
+        assert_eq!(texts.len(), sentences.len());
         self.1.batches.lock().unwrap().push((
             self.0.clone(),
             texts.iter().map(|text| (*text).to_owned()).collect(),
         ));
+        self.1
+            .encoded_batches
+            .lock()
+            .unwrap()
+            .push(sentences.to_vec());
         assert!(!texts.contains(&"backend-panic"), "inference panic");
         if texts.contains(&"backend-error") {
             return Err("inference failed".to_owned());
@@ -901,4 +917,36 @@ fn backend_errors_and_output_count_mismatches_are_typed_and_do_not_stop_later_ch
         ));
         assert_eq!(translated(results.next().unwrap()).text, "ru-en:good");
     }
+}
+
+#[test]
+fn source_text_is_tokenized_once_and_forwarded_to_inference() {
+    let fixture = Fixture::new("ru-en", RU_EN);
+    let (mut core, control) = mock_core(CoreOptions {
+        max_source_tokens: 3,
+        native_batch_size: 2,
+        ..CoreOptions::default()
+    });
+    core.register_model(fixture.descriptor.clone()).unwrap();
+
+    let results = core.translate_batch(&[
+        request("one", RU_EN),
+        request("one two three", RU_EN),
+        request("alpha beta", RU_EN),
+    ]);
+    assert_eq!(translated(results[0].clone()).text, "ru-en:one");
+    assert_eq!(
+        results[1],
+        Err(TranslationError::InputTooLong {
+            actual: 4,
+            limit: 3,
+        })
+    );
+    assert_eq!(translated(results[2].clone()).text, "ru-en:alpha beta");
+
+    assert_eq!(control.encode_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        *control.encoded_batches.lock().unwrap(),
+        vec![vec![vec![0, 1], vec![2000, 2001, 2002]]]
+    );
 }

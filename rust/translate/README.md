@@ -124,12 +124,15 @@ result cache, automatic eviction, or global concurrency budget. Direct callers
 select execution threads and own model lifetimes. The optional workload manager
 below owns scheduling and managed-model lifetimes. Backend interfaces remain private.
 
-Two performance findings remain deferred with unmodified `fxtranslate 0.5.0`:
-source text is tokenized for the limit check and again for inference, and shared
-source/target vocabularies are parsed and stored separately. Its encoded-batch
-API does not expose target detokenization; using that API here would require an
-extra target vocabulary. Sharing parsed vocabulary storage requires dependency
-changes. This wrapper adds neither an extra vocabulary copy nor a dependency patch.
+To handle `PieceType::Byte` byte-fallback tokens that `fxtranslate 0.5.1`'s
+`SpmVocab::decode` otherwise emits as literal `<0xNN>` strings, the wrapper
+parses a lightweight target piece decode table from the target `.spm` file,
+encodes each source text once via `Engine::src_ids` for both limit checking and
+`Engine::greedy_batch`, and decodes target token IDs with standard UTF-8 lossy
+byte-fallback reconstruction. One performance finding remains deferred with
+unmodified `fxtranslate 0.5.1`: shared source/target vocabularies are still
+parsed and stored separately inside `fxtranslate::Engine`, which requires
+upstream dependency changes.
 
 ## Translation workload management
 

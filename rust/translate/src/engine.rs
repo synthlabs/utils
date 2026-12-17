@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
@@ -11,11 +11,18 @@ use fxtranslate::{engine::Engine, spm::SpmVocab, weights::Weights};
 
 use sha2::{Digest, Sha256};
 
+mod decoder;
+
+use self::decoder::TargetDecoder;
 use crate::{CoreOptions, ModelDescriptor, Sha256Digest, TranslationError};
 
 pub(crate) trait InferenceEngine: Send + Sync {
-    fn source_token_count(&self, text: &str) -> usize;
-    fn translate_batch(&self, texts: &[&str]) -> Result<Vec<String>, String>;
+    fn encode_source(&self, text: &str) -> Vec<u32>;
+    fn translate_batch(
+        &self,
+        texts: &[&str],
+        sentences: &[Vec<u32>],
+    ) -> Result<Vec<String>, String>;
 }
 
 pub(crate) trait EngineLoader: Send + Sync {
@@ -113,16 +120,47 @@ impl EngineLoader for FxLoader {
         descriptor: &ModelDescriptor,
         options: CoreOptions,
     ) -> Result<Arc<dyn InferenceEngine>, String> {
-        let source = load_vocab(&descriptor.source_tokenizer.path)?;
-        let target = load_vocab(&descriptor.target_tokenizer.path)?;
+        let source_bytes = read_vocab_bytes(&descriptor.source_tokenizer.path)?;
+        let source = parse_vocab(&descriptor.source_tokenizer.path, &source_bytes)?;
+        let shared = descriptor.target_tokenizer.path == descriptor.source_tokenizer.path;
+        let target_bytes = if shared {
+            None
+        } else {
+            Some(read_vocab_bytes(&descriptor.target_tokenizer.path)?)
+        };
+        let target_slice = target_bytes.as_deref().unwrap_or(&source_bytes);
+        let target = parse_vocab(&descriptor.target_tokenizer.path, target_slice)?;
+        let target_decoder = TargetDecoder::from_spm_bytes(target_slice)
+            .map_err(|error| format!("{}: {error}", descriptor.target_tokenizer.path.display()))?;
+        if target_decoder.len() != target.len() {
+            return Err(format!(
+                "{}: target decoder vocabulary size {} did not match tokenizer size {}",
+                descriptor.target_tokenizer.path.display(),
+                target_decoder.len(),
+                target.len()
+            ));
+        }
         let weights = Weights::load_mmapped(&descriptor.model.path)?;
         let engine = Engine::new(weights, source, target).with_threads(options.threads);
-        Ok(Arc::new(FxEngine(engine)))
+        Ok(Arc::new(FxEngine {
+            engine,
+            target_decoder,
+        }))
     }
 }
 
+fn read_vocab_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
 fn load_vocab(path: &Path) -> Result<SpmVocab, String> {
-    let vocab = SpmVocab::load(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = read_vocab_bytes(path)?;
+    parse_vocab(path, &bytes)
+}
+
+fn parse_vocab(path: &Path, bytes: &[u8]) -> Result<SpmVocab, String> {
+    let vocab = SpmVocab::from_bytes(bytes);
     if vocab.is_empty() {
         return Err(format!("{}: tokenizer vocabulary is empty", path.display()));
     }
@@ -137,15 +175,27 @@ fn load_vocab(path: &Path) -> Result<SpmVocab, String> {
     Ok(vocab)
 }
 
-struct FxEngine(fxtranslate::engine::Engine);
+struct FxEngine {
+    engine: fxtranslate::engine::Engine,
+    target_decoder: TargetDecoder,
+}
 
 impl InferenceEngine for FxEngine {
-    fn source_token_count(&self, text: &str) -> usize {
-        self.0.src_ids(text).len()
+    fn encode_source(&self, text: &str) -> Vec<u32> {
+        self.engine.src_ids(text)
     }
 
-    fn translate_batch(&self, texts: &[&str]) -> Result<Vec<String>, String> {
-        Ok(self.0.translate_batch(texts))
+    fn translate_batch(
+        &self,
+        _texts: &[&str],
+        sentences: &[Vec<u32>],
+    ) -> Result<Vec<String>, String> {
+        Ok(self
+            .engine
+            .greedy_batch(sentences)
+            .iter()
+            .map(|ids| self.target_decoder.decode(ids))
+            .collect())
     }
 }
 
