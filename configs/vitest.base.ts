@@ -8,7 +8,7 @@ export default defineConfig({
 	resolve: {
 		alias: {
 			$utils: path.resolve(here, '../js'),
-			'$env/static/public': path.resolve(here, './env-static-public-stub.ts')
+			'$app/env/public': path.resolve(here, './env-static-public-stub.ts')
 		}
 	},
 	test: {

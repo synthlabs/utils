@@ -7,7 +7,7 @@
 		"types": ["svelte", "node"],
 		"paths": {
 			"$utils/*": ["./js/*"],
-			"$env/static/public": ["./configs/env-static-public-stub.ts"]
+			"$app/env/public": ["./configs/env-static-public-stub.ts"]
 		}
 	},
 	"include": ["configs/**/*.ts", "js/**/*.ts", "js/**/*.svelte", "vitest.config.ts"],

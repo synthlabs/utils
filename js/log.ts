@@ -1,4 +1,4 @@
-import { PUBLIC_DEBUG_LOGS, PUBLIC_TRACE_LOGS } from '$env/static/public';
+import { PUBLIC_DEBUG_LOGS, PUBLIC_TRACE_LOGS } from '$app/env/public';
 import {
 	trace as pluginTrace,
 	debug as pluginDebug,
